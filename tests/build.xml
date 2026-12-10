@@ -169,6 +169,7 @@
                                      CustomLogger,PatternLayout,
                                      HierarchyThreshold, DefaultInit, SocketServer,
                                      HardenedLoggingEventInputStream,
+                                     LoggingReceiver,
                                      XMLLayout, AsyncAppender,
                                      OptionConverter, BoundedFIFO,
                                      CyclicBuffer, OR,
@@ -494,6 +495,16 @@
         <classpath refid="tests.classpath"/>
         <formatter type="plain" usefile="false"/>
         <test name="org.apache.log4j.net.HardenedLoggingEventInputStreamTest" />
+      </junit>
+  </target>
+
+  <target name="LoggingReceiver" depends="build">
+      <junit printsummary="yes" fork="yes"
+        haltonfailure="${haltonfailure}" dir="${basedir}">
+        <classpath refid="tests.classpath"/>
+        <sysproperty key="java.awt.headless" value="true"/>
+        <formatter type="plain" usefile="false"/>
+        <test name="org.apache.log4j.chainsaw.LoggingReceiverTest" />
       </junit>
   </target>
 
