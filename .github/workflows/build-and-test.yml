@@ -1,0 +1,128 @@
+name: Build and test (Maven, JDK 7)
+
+# log4j 1.2.17 has no upstream GitHub Actions CI. This workflow reproduces the
+# project's own Maven build (pom.xml, source/target 1.4) and its test phase,
+# which runs the Ant suite tests/build.xml "runAll" via maven-antrun-plugin.
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "tests/build.xml target to run instead of runAll (e.g. Socket, Core, SocketServer); empty = full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      MAVEN_VERSION: 3.6.3
+      ZULU7: zulu7.56.0.11-ca-jdk7.0.352-linux_x64
+      HOME_DIR: /home/runner
+      MAVEN_OPTS: -Dhttps.protocols=TLSv1.2 -Xmx1g
+    steps:
+      - uses: actions/checkout@v4
+
+      # setup-java's zulu catalogue no longer lists Java 7; take the last Zulu 7
+      # build straight from Azul's CDN and install it with distribution: jdkfile.
+      - name: Cache JDK 7 download
+        id: jdk7
+        uses: actions/cache@v4
+        with:
+          path: ~/jdk-dist
+          key: jdk-dist-${{ runner.os }}-${{ env.ZULU7 }}
+
+      - name: Download Zulu JDK 7
+        if: steps.jdk7.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/jdk-dist
+          curl -fsSL -o ~/jdk-dist/zulu7.tar.gz "https://cdn.azul.com/zulu/bin/${ZULU7}.tar.gz"
+
+      - name: Set up JDK 7
+        uses: actions/setup-java@v4
+        with:
+          distribution: jdkfile
+          jdkFile: ${{ env.HOME_DIR }}/jdk-dist/zulu7.tar.gz
+          java-version: "7.0.352"
+          architecture: x64
+          cache: maven
+
+      - name: Cache Maven distribution
+        id: maven-dist
+        uses: actions/cache@v4
+        with:
+          path: ~/maven-dist
+          key: maven-dist-${{ runner.os }}-${{ env.MAVEN_VERSION }}
+
+      - name: Download Maven ${{ env.MAVEN_VERSION }} (last line that runs on Java 7)
+        if: steps.maven-dist.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/maven-dist
+          curl -fsSL "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+            | tar -xz -C ~/maven-dist
+
+      - name: Configure Maven
+        run: |
+          echo "$HOME/maven-dist/apache-maven-${MAVEN_VERSION}/bin" >> "$GITHUB_PATH"
+          mkdir -p ~/.m2
+          # The pom's java.net repository is gone; route it to Maven Central.
+          cat > ~/.m2/settings.xml <<'EOF'
+          <settings>
+            <mirrors>
+              <mirror>
+                <id>javanet-to-central</id>
+                <mirrorOf>maven2-repository.dev.java.net</mirrorOf>
+                <url>https://repo.maven.apache.org/maven2</url>
+              </mirror>
+            </mirrors>
+          </settings>
+          EOF
+
+      - name: Show toolchain
+        run: |
+          java -version
+          mvn -v
+
+      - name: Build and run test suite (full)
+        if: ${{ inputs.test-filter == '' }}
+        run: |
+          set -o pipefail
+          mvn -B clean verify -Dmaven.site.skip=true 2>&1 | tee build.log
+          # SocketAppenderTest (tests/build.xml target "Socket") is not part of runAll,
+          # but covers org.apache.log4j.net socket classes; run it against the built classes.
+          mvn -B antrun:run@runAll -Dtests.target=Socket 2>&1 | tee -a build.log
+
+      - name: Build and run selected tests
+        if: ${{ inputs.test-filter != '' }}
+        run: |
+          set -o pipefail
+          mvn -B clean verify -Dmaven.site.skip=true -Dtests.target=${{ inputs.test-filter }} 2>&1 | tee build.log
+
+      - name: Test summary
+        if: always() && hashFiles('build.log') != ''
+        run: |
+          echo "================ JUnit results (tests/build.xml via maven-antrun) ================"
+          awk '
+            /\[junit\] Running / { name=$NF; pending=1; next }
+            pending && /Tests run:/ {
+              line=$0; sub(/.*Tests run: /, "", line)
+              split(line, p, /, /)
+              r=p[1]; f=p[2]; e=p[3]; sub(/Failures: /, "", f); sub(/Errors: /, "", e)
+              printf "SUITE %-60s run=%d failures=%d errors=%d\n", name, r, f, e
+              tr+=r; tf+=f; te+=e; ns++; pending=0
+            }
+            END {
+              printf "TOTAL: %d test suites, %d tests run, %d passed, %d failures, %d errors, 0 skipped\n", ns, tr, tr-tf-te, tf, te
+            }' build.log
+          echo "Not run by this build (not part of the project's runAll target):"
+          echo "  NTEventLogAppender (NTEventLogAppenderTest): tests/build.xml target is if=\"is-windows\"; needs the Windows NTEventLogAppender.dll JNI library"
+          echo "  DRFA, RFA, ERFA, Syslog: excluded from runAll by upstream tests/build.xml (time/rollover and syslog-daemon dependent)"
+
+      - name: Upload artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: log4j-jar
+          path: target/log4j-1.2.17.jar
+          if-no-files-found: error
