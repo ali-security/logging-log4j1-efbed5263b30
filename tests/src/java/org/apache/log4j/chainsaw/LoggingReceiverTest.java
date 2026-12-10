@@ -19,6 +19,7 @@ package org.apache.log4j.chainsaw;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InvalidClassException;
+import java.io.InvalidObjectException;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.OutputStream;
@@ -39,6 +40,7 @@ import org.apache.log4j.Level;
 import org.apache.log4j.Logger;
 import org.apache.log4j.MDC;
 import org.apache.log4j.VectorAppender;
+import org.apache.log4j.net.HardenedObjectInputStreamTest;
 import org.apache.log4j.spi.LoggingEvent;
 import org.apache.log4j.spi.ThrowableInformation;
 
@@ -254,5 +256,34 @@ public class LoggingReceiverTest extends TestCase {
     LoggingEvent closed = waitForConnectionClosed();
     assertRejected(closed, URL.class.getName());
     assertEquals(0, model.getReceived().size());
+  }
+
+  /**
+   * An event carrying nested collections whose hashCode() is exponential in
+   * its MDC must be rejected instead of keeping the receiver busy hashing
+   * them (CVE-2023-26464), while the event sent before it still reaches the
+   * model.
+   */
+  public void testNestedCollectionsInMdcAreRejected() throws Exception {
+    MDC.put("payload", HardenedObjectInputStreamTest.createNestedListsPayload());
+    LoggingEvent malicious = createEvent("malicious");
+    MDC.remove("payload");
+
+    send(new Object[] { createEvent("legitimate"), malicious });
+
+    LoggingEvent closed = waitForConnectionClosed();
+    assertNotNull("The receiver did not reject the nested collections", closed);
+    assertEquals("Got IOException, closing connection",
+        closed.getRenderedMessage());
+    ThrowableInformation ti = closed.getThrowableInformation();
+    assertNotNull(ti);
+    Throwable t = ti.getThrowable();
+    assertTrue(String.valueOf(t), t instanceof InvalidObjectException);
+    String msg = t.getMessage();
+    assertTrue(msg, msg.indexOf("CVE-2023-26464") != -1);
+
+    List received = model.getReceived();
+    assertEquals(1, received.size());
+    assertEquals("legitimate", ((EventDetails) received.get(0)).getMessage());
   }
 }
